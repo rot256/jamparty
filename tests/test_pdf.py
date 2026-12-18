@@ -1224,15 +1224,21 @@ def test_pdf_rebuild_reading_position(tmp_path: Path, page: Page, change: str) -
     cover = (792, 140, ["Cover sheet"])
     old_page = 20 if change == "shrink" else 2
     _ = pdf.write_bytes(reading_pdf([cover] * (old_page - 1) + [(792, 300, chapter)]))
+    errors: list[str] = []
     if change == "scroll":
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        # Interrupt the text search before the worker can return its first chunk.
         page.add_init_script("""(() => {
           const send = Worker.prototype.postMessage;
           Worker.prototype.postMessage = function (message, ...args) {
             if (message.action === "GetTextContent" &&
                 document.documentElement.dataset.scrollOnSearch === "yes") {
               delete document.documentElement.dataset.scrollOnSearch;
-              window.scrollBy(0, 120);
-              document.documentElement.dataset.scrolledTo = String(window.scrollY);
+              queueMicrotask(() => {
+                window.scrollBy(0, 120);
+                window.dispatchEvent(new Event("scroll"));
+                document.documentElement.dataset.scrolledTo = String(window.scrollY);
+              });
             }
             return send.call(this, message, ...args);
           };
@@ -1304,6 +1310,7 @@ def test_pdf_rebuild_reading_position(tmp_path: Path, page: Page, change: str) -
             assert float(page.evaluate("window.scrollY")) == pytest.approx(
                 float(scrolled_to), abs=2
             )
+            assert not errors
 
 
 def test_single_pdf_opens_from_root_and_reloads(tmp_path: Path, page: Page) -> None:
