@@ -25,7 +25,6 @@ body:has(#jamparty[data-corner^="top"]) #pdf-feedback {
 }
 
 #pdf-status, #pdf-position {
-  display: block;
   padding: 5px 10px;
   border-radius: 12px;
   background: #24272b;
@@ -34,11 +33,29 @@ body:has(#jamparty[data-corner^="top"]) #pdf-feedback {
   line-height: 1.4;
 }
 
+#pdf-status {
+  display: flex;
+  align-items: center;
+  gap: .5em;
+}
+
+.pdf-spinner {
+  width: .75em;
+  height: .75em;
+  border: 1px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: pdf-spin .8s linear infinite;
+}
+
+@keyframes pdf-spin { to { transform: rotate(1turn); } }
+
 #pdf-status:empty, #pdf-status:not(:empty) + #pdf-position {
   display: none;
 }
 
 #pdf-position {
+  display: block;
   opacity: 0;
   visibility: hidden;
   font-variant-numeric: tabular-nums;
@@ -52,6 +69,7 @@ body:has(#jamparty[data-corner^="top"]) #pdf-feedback {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .pdf-spinner { animation: none; border-right-color: currentColor; }
   #pdf-position { transition: none; }
 }
 

@@ -815,19 +815,27 @@ def test_pdf_failed_refresh_retries_on_same_revision(
 
         tap.edit = observe
 
-        def fail(route: Route) -> None:
-            route.abort("connectionreset")
-
-        page.route(url, fail)
+        refresh: list[Route] = []
+        page.route(url, lambda route: refresh.append(route), times=1)
         _ = pdf.write_bytes(fixture_pdf("New page"))
-        expect(page.locator("#pdf-status")).to_have_text(
-            "Could not open the updated PDF."
-        )
+        waiting(page, "the PDF refresh", lambda: bool(refresh))
+        status = page.locator("#pdf-status")
+        expect(status).to_have_text("Updating")
+        spinner = status.locator(".pdf-spinner")
+        expect(spinner).to_be_visible()
+        expect(spinner).to_have_attribute("aria-hidden", "true")
+        expect(spinner).to_have_css("animation-name", "pdf-spin")
+        page.emulate_media(reduced_motion="reduce")
+        expect(spinner).to_have_css("animation-name", "none")
+
+        refresh[0].abort("connectionreset")
+        expect(status).to_have_text("Could not open the updated PDF.")
+        expect(spinner).to_have_count(0)
         expect(text).to_have_text("Old page")
-        page.unroute(url, fail)
         tap.sockets[-1].close()
         waiting(page, "the socket to reopen", lambda: len(tap.sockets) == 2)
         expect(text).to_have_text("New page")
+        expect(status).to_be_hidden()
         assert revisions == [1, 1]
 
 
