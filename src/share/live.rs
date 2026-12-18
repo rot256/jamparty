@@ -7,7 +7,7 @@ use std::{
 
 use notify::{
     Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
-    event::{AccessKind, AccessMode, CreateKind, ModifyKind},
+    event::{AccessKind, AccessMode, CreateKind, ModifyKind, RenameMode},
 };
 use tokio::{
     sync::{mpsc, watch},
@@ -19,6 +19,7 @@ use crate::{Report, protocol::control::Revision};
 
 const RELOAD_DEBOUNCE: Duration =
     Duration::from_millis(if cfg!(target_os = "linux") { 200 } else { 750 });
+const PDF_RELOAD_DEBOUNCE: Duration = Duration::from_millis(50);
 const ROOT_POLL_INTERVAL: Duration = Duration::from_secs(1);
 const RELOAD_MAX_DELAY: Duration = Duration::from_secs(2);
 
@@ -101,6 +102,13 @@ pub(crate) fn start(
     Ok((LiveWatcher { task }, state))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reload {
+    Ignore,
+    WaitForClose,
+    After(Duration),
+}
+
 async fn run_debouncer(
     mut watcher: RecommendedWatcher,
     mut events: mpsc::UnboundedReceiver<notify::Result<Event>>,
@@ -146,7 +154,7 @@ async fn run_debouncer(
                     continue;
                 }
                 watched_identity = identity;
-                true
+                Reload::After(RELOAD_DEBOUNCE)
             }
             event = events.recv() => {
                 let Some(event) = event else {
@@ -182,22 +190,29 @@ async fn run_debouncer(
                             tracing::warn!(%error, "could not reattach filesystem watcher");
                         }
                     }
-                    true
+                    Reload::After(RELOAD_DEBOUNCE)
                 } else {
-                    should_reload(event, &root, single.as_deref())
+                    reload_action(event, &root, single.as_deref())
                 }
             }
         };
-        if reload {
-            let now = Instant::now();
-            let maximum = *maximum_deadline.get_or_insert(now + RELOAD_MAX_DELAY);
-            let quiet_until = now + RELOAD_DEBOUNCE;
-            deadline.as_mut().reset(if single.is_some() {
-                quiet_until
-            } else {
-                quiet_until.min(maximum)
-            });
-        }
+        let delay = match reload {
+            Reload::Ignore => continue,
+            Reload::WaitForClose => {
+                // Drop any timer left from an earlier build.
+                maximum_deadline = None;
+                continue;
+            }
+            Reload::After(delay) => delay,
+        };
+        let now = Instant::now();
+        let maximum = *maximum_deadline.get_or_insert(now + RELOAD_MAX_DELAY);
+        let quiet_until = now + delay;
+        deadline.as_mut().reset(if single.is_some() {
+            quiet_until
+        } else {
+            quiet_until.min(maximum)
+        });
     }
 }
 
@@ -206,30 +221,56 @@ fn directory_identity(path: &Path) -> Option<(u64, u64)> {
     metadata.is_dir().then(|| (metadata.dev(), metadata.ino()))
 }
 
-fn should_reload(event: notify::Result<Event>, root: &Path, single: Option<&Path>) -> bool {
+fn reload_action(event: notify::Result<Event>, root: &Path, single: Option<&Path>) -> Reload {
     let event = match event {
         Ok(event) => event,
         Err(error) => {
             tracing::warn!(%error, "filesystem watcher reported an error");
-            return false;
+            return Reload::Ignore;
         }
     };
+    // A paired rename lists the destination last.
+    let linux_pdf_target = || {
+        let (Some(file), Some(path)) = (single, event.paths.last()) else {
+            return false;
+        };
+        cfg!(target_os = "linux")
+            && file
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+            && absolute_event_path(path, root) == file
+    };
     match event.kind {
-        EventKind::Access(AccessKind::Close(AccessMode::Write)) => {
-            paths_trigger_reload(&event.paths, root, single)
+        EventKind::Access(AccessKind::Close(AccessMode::Write))
+        | EventKind::Modify(ModifyKind::Name(RenameMode::To | RenameMode::Both)) => {
+            // After a close or a rename into place, only wait to group rapid rebuilds.
+            if linux_pdf_target() {
+                return Reload::After(PDF_RELOAD_DEBOUNCE);
+            }
         }
-        EventKind::Access(_) => false,
-        // inotify delivers a close-write notification after the data events.
-        // Waiting for it handles writers that pause longer than the debounce.
-        EventKind::Modify(ModifyKind::Data(_)) if cfg!(target_os = "linux") => false,
+        EventKind::Access(_) => return Reload::Ignore,
+        // inotify reports close-write even if the writer pauses longer than the debounce.
+        EventKind::Modify(ModifyKind::Data(_)) | EventKind::Create(CreateKind::File)
+            if linux_pdf_target() =>
+        {
+            return Reload::WaitForClose;
+        }
         EventKind::Create(CreateKind::File) if cfg!(target_os = "linux") && single.is_some() => {
-            false
+            return Reload::Ignore;
+        }
+        EventKind::Modify(ModifyKind::Data(_)) if cfg!(target_os = "linux") => {
+            return Reload::Ignore;
         }
         EventKind::Any
         | EventKind::Create(_)
         | EventKind::Modify(_)
         | EventKind::Remove(_)
-        | EventKind::Other => paths_trigger_reload(&event.paths, root, single),
+        | EventKind::Other => {}
+    }
+    if paths_trigger_reload(&event.paths, root, single) {
+        Reload::After(RELOAD_DEBOUNCE)
+    } else {
+        Reload::Ignore
     }
 }
 
@@ -262,17 +303,22 @@ fn absolute_event_path(path: &Path, root: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, io::Write as _, path::Path, time::Duration};
+    use std::{
+        fs,
+        io::Write as _,
+        path::{Path, PathBuf},
+        time::Duration,
+    };
 
     use notify::{
         Event, EventKind,
-        event::{AccessKind, ModifyKind},
+        event::{AccessKind, AccessMode, CreateKind, DataChange, ModifyKind, RenameMode},
     };
     use tokio::time::{sleep, timeout};
 
     use crate::{
         protocol::control::Revision,
-        share::live::{should_reload, start},
+        share::live::{RELOAD_DEBOUNCE, Reload, reload_action, start},
     };
 
     #[tokio::test]
@@ -470,6 +516,8 @@ mod tests {
         fs::write(&file, "original").unwrap();
         let (_watcher, state) = start(&root, Some(file.clone())).unwrap();
         let mut revision = state.subscribe();
+        // A second build can start during the first one's quiet period.
+        fs::write(&file, "first rebuild").unwrap();
         let mut writer = fs::File::create(file).unwrap();
         for chunk in [b"first", b" next", b" last"] {
             writer.write_all(chunk).unwrap();
@@ -484,17 +532,56 @@ mod tests {
         assert_eq!(state.current(), Revision::default().next());
     }
 
+    fn action(kind: EventKind, paths: &[&str], single: Option<&str>) -> Reload {
+        let root = Path::new("/site");
+        let file = single.map(|name| root.join(name));
+        let mut event = Event::new(kind);
+        event.paths.extend(paths.iter().map(PathBuf::from));
+        reload_action(Ok(event), root, file.as_deref())
+    }
+
+    #[test]
+    fn only_completed_single_pdf_writes_get_a_shorter_delay() {
+        let pdf = Some("paper.PDF");
+        let close = EventKind::Access(AccessKind::Close(AccessMode::Write));
+        let create = EventKind::Create(CreateKind::File);
+        let rename = |mode| EventKind::Modify(ModifyKind::Name(mode));
+        let both = rename(RenameMode::Both);
+        let data = EventKind::Modify(ModifyKind::Data(DataChange::Any));
+        let normal = Reload::After(RELOAD_DEBOUNCE);
+        let (finished, writing) = if cfg!(target_os = "linux") {
+            (
+                Reload::After(Duration::from_millis(50)),
+                Reload::WaitForClose,
+            )
+        } else {
+            (normal, normal)
+        };
+
+        assert_eq!(action(create, &["paper.PDF"], pdf), writing);
+        assert_eq!(action(data, &["paper.PDF"], pdf), writing);
+        assert_eq!(action(data, &["tmp"], pdf), Reload::Ignore);
+        assert_eq!(action(close, &["/site/paper.PDF"], pdf), finished);
+        assert_eq!(
+            action(rename(RenameMode::To), &["paper.PDF"], pdf),
+            finished
+        );
+        assert_eq!(action(both, &["tmp", "paper.PDF"], pdf), finished);
+        assert_eq!(action(both, &["paper.PDF", "tmp"], pdf), normal);
+        assert_eq!(action(close, &["tmp"], pdf), Reload::Ignore);
+        assert_eq!(action(close, &[], pdf), normal);
+        assert_eq!(action(close, &["index.html"], Some("index.html")), normal);
+        assert_eq!(action(close, &["paper.PDF"], None), normal);
+    }
+
     #[test]
     fn filters_hidden_and_read_events() {
-        let root = Path::new("/site");
-        let modify = |path| Ok(Event::new(EventKind::Modify(ModifyKind::Any)).add_path(path));
-        assert!(!should_reload(modify(root.join(".git/index")), root, None));
-        assert!(should_reload(modify(root.join("index.html")), root, None));
-        assert!(!should_reload(
-            Ok(Event::new(EventKind::Access(AccessKind::Read)).add_path(root.join("index.html"))),
-            root,
-            None,
-        ));
-        assert!(should_reload(Ok(Event::new(EventKind::Any)), root, None));
+        let modify = EventKind::Modify(ModifyKind::Any);
+        let read = EventKind::Access(AccessKind::Read);
+        let normal = Reload::After(RELOAD_DEBOUNCE);
+        assert_eq!(action(modify, &[".git/index"], None), Reload::Ignore);
+        assert_eq!(action(modify, &["index.html"], None), normal);
+        assert_eq!(action(read, &["index.html"], None), Reload::Ignore);
+        assert_eq!(action(EventKind::Any, &[], None), normal);
     }
 }
