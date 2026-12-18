@@ -377,7 +377,7 @@ impl Joiner {
         };
         let Bound { listeners, port } = bound;
         let origin = Arc::new(LocalOrigin::new(&sid, port));
-        let proxy = Arc::new(Proxy::new(proxy));
+        let proxy = Arc::new(Proxy::new(proxy, site));
         for listener in listeners {
             tasks.spawn(local::serve(
                 listener,

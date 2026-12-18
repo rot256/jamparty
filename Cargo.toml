@@ -1,6 +1,6 @@
 [package]
 name = "jamparty"
-version = "0.6.3"
+version = "0.7.1"
 edition = "2024"
 description = "Share a site under development with a few people, peer to peer, and route their browser comments to a coding agent"
 license = "MIT"
@@ -26,6 +26,7 @@ include = [
 ]
 
 [dependencies]
+blake3 = "1.8.7"
 brotli-decompressor = "6.3.2"
 bs58 = { version = "0.5.1", default-features = false }
 bytes = "1.12.2"
@@ -60,6 +61,7 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 url = "2.5.9"
 uuid = { version = "1.29.3", features = ["v4"] }
 zeroize = { version = "1.9.2", features = ["derive"] }
+zstd-safe = { version = "8.4.0", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 proptest = "1.12.0"

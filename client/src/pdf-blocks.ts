@@ -66,7 +66,10 @@ function textRun(item: TextItem, style: TextStyle | undefined): Run | undefined 
 export async function readRuns(page: PDFPageProxy, signal: AbortSignal): Promise<Run[]> {
   const stream = page.streamTextContent() as ReadableStream<TextContent>;
   const reader = stream.getReader();
-  const cancel = (): void => { void reader.cancel().catch(() => {}); };
+  const cancel = (): void => {
+    // PDF.js requires an Error to tell the worker to stop sending chunks.
+    void reader.cancel(new Error("PDF text extraction cancelled")).catch(() => {});
+  };
   signal.addEventListener("abort", cancel, { once: true });
   const styles: TextContent["styles"] = Object.create(null) as TextContent["styles"];
   const runs: Run[] = [];

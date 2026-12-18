@@ -16,6 +16,7 @@ mod hostile_share;
 mod local_rules;
 mod logs;
 mod mirror;
+mod pdf;
 mod presence;
 mod proxy_limits;
 mod requests;

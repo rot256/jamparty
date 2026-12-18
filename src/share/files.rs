@@ -3,6 +3,7 @@
 use std::{
     io::{self, ErrorKind},
     path::{Component, Path, PathBuf},
+    sync::Arc,
 };
 
 use http_body_util::BodyExt;
@@ -16,7 +17,10 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use tokio::fs;
 
 use crate::{
-    adapters::http::{AppBody, BodyError, RequestError, empty_response},
+    adapters::{
+        http::{AppBody, BodyError, RequestError, empty_response},
+        pdf,
+    },
     core::text::Untrusted,
     protocol::control::Revision,
     share::{
@@ -30,6 +34,7 @@ pub(crate) struct Files {
     root: PathBuf,
     single: Option<PathBuf>,
     resolver: Resolver,
+    pdfs: Arc<pdf::Cache>,
 }
 
 impl Files {
@@ -37,6 +42,7 @@ impl Files {
     pub(crate) fn new(root: PathBuf, single: Option<PathBuf>) -> Self {
         Self {
             resolver: Resolver::new(root.clone()),
+            pdfs: Arc::new(pdf::Cache::new()),
             root,
             single,
         }
@@ -51,6 +57,7 @@ impl Files {
             root,
             single,
             resolver,
+            pdfs,
         } = self;
         let request_method = request.method().clone();
         if !matches!(request_method, Method::GET | Method::HEAD) {
@@ -149,6 +156,13 @@ impl Files {
         response
             .headers_mut()
             .insert(CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+        if pdf::is_get(&request) && pdf::is_pdf_body(&response) {
+            let base = pdf::hash(request.headers(), pdf::BASE);
+            return pdfs
+                .send(uri_path, base, response)
+                .await
+                .ok_or_else(read_error);
+        }
         maybe_inject_client(response, &request_method, ClientMode::Live(revision)).await
     }
 }

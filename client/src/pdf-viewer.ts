@@ -1,4 +1,4 @@
-import { getDocument, GlobalWorkerOptions } from "pdfjs-dist/legacy/build/pdf.mjs";
+import { getDocument, GlobalWorkerOptions, PDFWorker } from "pdfjs-dist/legacy/build/pdf.mjs";
 import type { PDFDocumentLoadingTask } from "pdfjs-dist";
 
 import { samePage, selectedTextFor } from "./capture";
@@ -87,6 +87,7 @@ export class PdfViewer {
       }
     }
   }, { rootMargin: "800px 0px" });
+  private worker: PDFWorker | undefined;
   private loading: PDFDocumentLoadingTask | null = null;
   private document: PDFDocumentLoadingTask | null = null;
   private requestedRevision = 0;
@@ -183,7 +184,14 @@ export class PdfViewer {
     const request = new AbortController();
     this.request = request;
     if (this.status !== null) {
-      this.status.textContent = this.pages.size === 0 ? "Loading PDF…" : "Updating PDF…";
+      if (this.pages.size === 0) {
+        this.status.textContent = "Loading PDF…";
+      } else {
+        const spinner = document.createElement("span");
+        spinner.className = "pdf-spinner";
+        spinner.setAttribute("aria-hidden", "true");
+        this.status.replaceChildren(spinner, "Updating");
+      }
     }
     void this.load(request, this.requestedRevision);
   }
@@ -197,7 +205,11 @@ export class PdfViewer {
       if (!response.ok) throw new Error("PDF request failed");
       const data = await readPdf(response);
       request.signal.throwIfAborted();
+      // The viewer owns the worker so destroying a superseded loading task
+      // only tears down that document.
+      this.worker ??= new PDFWorker();
       const options = {
+        worker: this.worker,
         data,
         // PDF.js 6 has removed eval-based font rendering.
         isEvalSupported: false,

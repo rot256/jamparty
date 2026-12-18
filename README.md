@@ -11,7 +11,9 @@ Jamparty works with:
 
 - Practically any web framework/language, because it just proxies the dev server.
 - Easily with static files.
-- PDFs
+- PDFs with live updates. When you rebuild a PDF shared with `jamparty serve`,
+  the share sends a patch if it saves bandwidth. The joiner checks the original
+  and rebuilt file hashes and fetches the full PDF if either check fails.
 
 And provides an experience similar to Claude design: 
 you get a live reloading view of the thing you are working on,

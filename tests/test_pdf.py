@@ -188,6 +188,32 @@ def test_pdf_tab_title_tracks_rebuilds(tmp_path: Path, page: Page) -> None:
         expect(page).to_have_title("paper #%.pdf")
 
 
+def test_pdf_reuses_worker_across_rebuilds(tmp_path: Path, page: Page) -> None:
+    pdf = tmp_path / "paper.pdf"
+    _ = pdf.write_bytes(fixture_pdf("Original"))
+    workers: list[str] = []
+    page.on("worker", lambda worker: workers.append(worker.url))
+    with (
+        share(tmp_path, "serve", str(pdf)) as shared,
+        join(tmp_path, shared) as joined,
+    ):
+        _ = page.goto(joined.url)
+        text = page.locator("#jamparty-pdf-page-2 .textLayer")
+        status = page.locator("#pdf-status")
+        expect(text).to_have_text("Original")
+
+        _ = pdf.write_bytes(b"unfinished PDF")
+        expect(status).to_have_text("Could not open the updated PDF.")
+        expect(text).to_have_text("Original")
+
+        for label in ("Rebuilt", "Revised"):
+            _ = pdf.write_bytes(fixture_pdf(label))
+            expect(text).to_have_text(label)
+            expect(status).to_be_hidden()
+
+        assert sum(url.endswith("/_jamparty/pdf-worker.js") for url in workers) == 1
+
+
 def test_pdf_outline(tmp_path: Path, page: Page) -> None:
     site = tmp_path / "build"
     site.mkdir()
@@ -815,19 +841,27 @@ def test_pdf_failed_refresh_retries_on_same_revision(
 
         tap.edit = observe
 
-        def fail(route: Route) -> None:
-            route.abort("connectionreset")
-
-        page.route(url, fail)
+        refresh: list[Route] = []
+        page.route(url, lambda route: refresh.append(route), times=1)
         _ = pdf.write_bytes(fixture_pdf("New page"))
-        expect(page.locator("#pdf-status")).to_have_text(
-            "Could not open the updated PDF."
-        )
+        waiting(page, "the PDF refresh", lambda: bool(refresh))
+        status = page.locator("#pdf-status")
+        expect(status).to_have_text("Updating")
+        spinner = status.locator(".pdf-spinner")
+        expect(spinner).to_be_visible()
+        expect(spinner).to_have_attribute("aria-hidden", "true")
+        expect(spinner).to_have_css("animation-name", "pdf-spin")
+        page.emulate_media(reduced_motion="reduce")
+        expect(spinner).to_have_css("animation-name", "none")
+
+        refresh[0].abort("connectionreset")
+        expect(status).to_have_text("Could not open the updated PDF.")
+        expect(spinner).to_have_count(0)
         expect(text).to_have_text("Old page")
-        page.unroute(url, fail)
         tap.sockets[-1].close()
         waiting(page, "the socket to reopen", lambda: len(tap.sockets) == 2)
         expect(text).to_have_text("New page")
+        expect(status).to_be_hidden()
         assert revisions == [1, 1]
 
 
@@ -1190,15 +1224,21 @@ def test_pdf_rebuild_reading_position(tmp_path: Path, page: Page, change: str) -
     cover = (792, 140, ["Cover sheet"])
     old_page = 20 if change == "shrink" else 2
     _ = pdf.write_bytes(reading_pdf([cover] * (old_page - 1) + [(792, 300, chapter)]))
+    errors: list[str] = []
     if change == "scroll":
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        # Interrupt the text search before the worker can return its first chunk.
         page.add_init_script("""(() => {
           const send = Worker.prototype.postMessage;
           Worker.prototype.postMessage = function (message, ...args) {
             if (message.action === "GetTextContent" &&
                 document.documentElement.dataset.scrollOnSearch === "yes") {
               delete document.documentElement.dataset.scrollOnSearch;
-              window.scrollBy(0, 120);
-              document.documentElement.dataset.scrolledTo = String(window.scrollY);
+              queueMicrotask(() => {
+                window.scrollBy(0, 120);
+                window.dispatchEvent(new Event("scroll"));
+                document.documentElement.dataset.scrolledTo = String(window.scrollY);
+              });
             }
             return send.call(this, message, ...args);
           };
@@ -1270,6 +1310,7 @@ def test_pdf_rebuild_reading_position(tmp_path: Path, page: Page, change: str) -
             assert float(page.evaluate("window.scrollY")) == pytest.approx(
                 float(scrolled_to), abs=2
             )
+            assert not errors
 
 
 def test_single_pdf_opens_from_root_and_reloads(tmp_path: Path, page: Page) -> None:

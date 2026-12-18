@@ -8,13 +8,13 @@ use std::{
     },
 };
 
-use iroh::Endpoint;
-use tokio::task::JoinHandle;
+use iroh::{Endpoint, endpoint::Connection};
+use tokio::{sync::oneshot, task::JoinHandle};
 
 use crate::{
     adapters::endpoint::{Accept, bind, direct_addrs, generate_key},
     core::{
-        ids::EndpointKey,
+        ids::{CommentId, EndpointKey},
         rng::SystemRng,
         token::{PartySecret, PartyToken},
     },
@@ -28,8 +28,19 @@ pub(crate) struct FakeShare {
     pub(crate) addrs: Vec<SocketAddr>,
     /// Hellos read so far.
     pub(crate) hellos: Arc<AtomicUsize>,
+    /// The first connection, for tests that also answer HTTP requests.
+    pub(crate) first: oneshot::Receiver<Connection>,
     _endpoint: Endpoint,
     _task: JoinHandle<()>,
+}
+
+pub(crate) fn admitted(undelivered: &[CommentId]) -> String {
+    let key = "ab".repeat(32);
+    let undelivered = serde_json::to_string(undelivered).unwrap();
+    format!(
+        r#"{{"version":1,"message":{{"type":"admitted","you":{{"name":"alice","fingerprint":"ababababab","key":"{key}"}},"undelivered":{undelivered},"site":{{"kind":"files"}},"jamparty":"{}"}}}}"#,
+        env!("CARGO_PKG_VERSION")
+    )
 }
 
 pub(crate) async fn fake_share(lines: Vec<String>) -> FakeShare {
@@ -40,7 +51,9 @@ pub(crate) async fn fake_share(lines: Vec<String>) -> FakeShare {
     let accepting = endpoint.clone();
     let hellos = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&hellos);
+    let (connected, first) = oneshot::channel();
     let task = tokio::spawn(async move {
+        let mut connected = Some(connected);
         let mut kept = Vec::new();
         while let Some(incoming) = accepting.accept().await {
             let Ok(connection) = incoming.await else {
@@ -56,6 +69,9 @@ pub(crate) async fn fake_share(lines: Vec<String>) -> FakeShare {
             for line in &lines {
                 let _ = send.write_all(format!("{line}\n").as_bytes()).await;
             }
+            if let Some(first) = connected.take() {
+                let _ = first.send(connection.clone());
+            }
             kept.push((connection, send, recv));
         }
     });
@@ -66,6 +82,7 @@ pub(crate) async fn fake_share(lines: Vec<String>) -> FakeShare {
         },
         addrs,
         hellos,
+        first,
         _endpoint: endpoint,
         _task: task,
     }
