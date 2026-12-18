@@ -4,7 +4,8 @@
 //!   newline-delimited JSON, one [`control::Envelope`] per line. The
 //!   joiner's first line is its hello (secret and name); nothing else is
 //!   read or served before the share admits it.
-//! - Requests: HTTP/1.1 on joiner-opened streams (not modelled here).
+//! - Requests: HTTP/1.1 on joiner-opened streams. Whole static PDFs can
+//!   travel as a verified delta against the joiner's previous copy.
 //!
 //! [`agent`] is the local runtime socket used by `jamparty recv` and
 //! `jamparty send`.
@@ -13,6 +14,7 @@ pub(crate) mod agent;
 pub(crate) mod answer;
 pub(crate) mod comment;
 pub(crate) mod control;
+pub(crate) mod pdf;
 pub(crate) mod presence;
 pub(crate) mod resource;
 

@@ -7,5 +7,6 @@ pub(crate) mod http;
 pub(crate) mod lines;
 pub(crate) mod output;
 pub(crate) mod path;
+pub(crate) mod pdf;
 pub(crate) mod runtime;
 pub(crate) mod settings;
