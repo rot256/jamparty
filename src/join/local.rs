@@ -34,9 +34,12 @@ use tokio::{
 
 use crate::{
     Report,
-    adapters::http::{
-        AppBody, BodyError, HEADER_READ_TIMEOUT, RequestError, escape_html, full_body,
-        json_response, map_incoming_response, read_upload,
+    adapters::{
+        http::{
+            AppBody, BodyError, HEADER_READ_TIMEOUT, RequestError, escape_html, full_body,
+            json_response, map_incoming_response, read_upload,
+        },
+        pdf,
     },
     core::{
         request::{
@@ -46,7 +49,10 @@ use crate::{
         text::{OneLineReport, Untrusted},
     },
     join::{control::Control, session::Session, socket},
-    protocol::resource::{MAX_UPLOAD_REPLY_BYTES, ResourceId, UPLOAD_PATH, Uploaded},
+    protocol::{
+        control::SiteInfo,
+        resource::{MAX_UPLOAD_REPLY_BYTES, ResourceId, UPLOAD_PATH, Uploaded},
+    },
 };
 
 mod assets;
@@ -95,15 +101,17 @@ pub(crate) struct Proxy {
     limits: ProxyLimits,
     permits: Arc<Semaphore>,
     uploads: Semaphore,
+    pdfs: Option<pdf::Cache>,
 }
 
 impl Proxy {
     #[must_use]
-    pub(crate) fn new(limits: ProxyLimits) -> Self {
+    pub(crate) fn new(limits: ProxyLimits, site: SiteInfo) -> Self {
         Self {
             limits,
             permits: Arc::new(Semaphore::new(limits.concurrent)),
             uploads: Semaphore::new(MAX_ACTIVE_UPLOADS),
+            pdfs: (site == SiteInfo::Files).then(pdf::Cache::new),
         }
     }
 
@@ -208,8 +216,8 @@ async fn handle(
         Ok(Route::Unknown) => {
             RequestError::new(StatusCode::NOT_FOUND, "no such jamparty path").into()
         }
-        Ok(Route::Proxy) => match forward(request, session, proxy, connect_wait).await {
-            Ok(response) => map_incoming_response(response),
+        Ok(Route::Proxy) => match forward_site(request, session, proxy, connect_wait).await {
+            Ok(response) => response,
             Err(error) if page_load && error.status == StatusCode::BAD_GATEWAY => {
                 unreachable_page()
             }
@@ -321,6 +329,47 @@ fn refused(refusal: Refusal) -> Response<AppBody> {
     };
     let status = StatusCode::from_u16(refusal.status()).unwrap_or(StatusCode::FORBIDDEN);
     RequestError::new(status, message).into()
+}
+
+/// Only static shares speak the PDF protocol. The joiner alone chooses
+/// the base. Retry a failed delta once without a base to get a full file.
+async fn forward_site(
+    request: Request<Incoming>,
+    session: &Session,
+    proxy: &Proxy,
+    connect_wait: Duration,
+) -> Result<Response<AppBody>, RequestError> {
+    let Some(pdfs) = proxy.pdfs.as_ref().filter(|_| pdf::is_get(&request)) else {
+        return forward(request, session, proxy, connect_wait)
+            .await
+            .map(map_incoming_response);
+    };
+    let (mut parts, _) = request.into_parts();
+    parts.headers.remove(pdf::BASE);
+    let path = parts.uri.path();
+    let mut base = pdfs.find(path, None).map(|pdf| pdf.hash());
+    loop {
+        let mut request = Request::from_parts(parts.clone(), Full::<Bytes>::default());
+        if let Some(hash) = base {
+            request
+                .headers_mut()
+                .insert(pdf::BASE, pdf::hash_header(hash));
+        }
+        let response = forward(request, session, proxy, connect_wait).await?;
+        let receive = pdfs.receive(path, base, map_incoming_response(response));
+        if let Ok(Some(response)) = time::timeout(proxy.limits.response_wait, receive).await {
+            return Ok(response);
+        }
+        if base.take().is_none() {
+            return Err(RequestError::new(
+                StatusCode::BAD_GATEWAY,
+                "could not verify the PDF",
+            ));
+        }
+        parts.headers.remove(header::IF_MODIFIED_SINCE);
+        parts.headers.remove(header::IF_NONE_MATCH);
+        tracing::debug!("could not verify PDF update, requesting the full file");
+    }
 }
 
 /// Sends the request to the share on a fresh stream and streams the

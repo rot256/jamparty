@@ -73,6 +73,14 @@ fn respond(request: Request<Incoming>, gate: Arc<Notify>) -> Response<AppBody> {
             );
             response
         }
+        "/report.pdf" => {
+            let mut response = full("upstream PDF");
+            response.headers_mut().insert(
+                header::CONTENT_TYPE,
+                header::HeaderValue::from_static("application/pdf"),
+            );
+            response
+        }
         "/stream" => {
             let chunks = stream::unfold(0, move |step| {
                 let gate = Arc::clone(&gate);
