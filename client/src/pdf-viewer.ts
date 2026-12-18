@@ -183,7 +183,14 @@ export class PdfViewer {
     const request = new AbortController();
     this.request = request;
     if (this.status !== null) {
-      this.status.textContent = this.pages.size === 0 ? "Loading PDF…" : "Updating PDF…";
+      if (this.pages.size === 0) {
+        this.status.textContent = "Loading PDF…";
+      } else {
+        const spinner = document.createElement("span");
+        spinner.className = "pdf-spinner";
+        spinner.setAttribute("aria-hidden", "true");
+        this.status.replaceChildren(spinner, "Updating");
+      }
     }
     void this.load(request, this.requestedRevision);
   }
