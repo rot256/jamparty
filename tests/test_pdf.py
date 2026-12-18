@@ -188,6 +188,32 @@ def test_pdf_tab_title_tracks_rebuilds(tmp_path: Path, page: Page) -> None:
         expect(page).to_have_title("paper #%.pdf")
 
 
+def test_pdf_reuses_worker_across_rebuilds(tmp_path: Path, page: Page) -> None:
+    pdf = tmp_path / "paper.pdf"
+    _ = pdf.write_bytes(fixture_pdf("Original"))
+    workers: list[str] = []
+    page.on("worker", lambda worker: workers.append(worker.url))
+    with (
+        share(tmp_path, "serve", str(pdf)) as shared,
+        join(tmp_path, shared) as joined,
+    ):
+        _ = page.goto(joined.url)
+        text = page.locator("#jamparty-pdf-page-2 .textLayer")
+        status = page.locator("#pdf-status")
+        expect(text).to_have_text("Original")
+
+        _ = pdf.write_bytes(b"unfinished PDF")
+        expect(status).to_have_text("Could not open the updated PDF.")
+        expect(text).to_have_text("Original")
+
+        for label in ("Rebuilt", "Revised"):
+            _ = pdf.write_bytes(fixture_pdf(label))
+            expect(text).to_have_text(label)
+            expect(status).to_be_hidden()
+
+        assert sum(url.endswith("/_jamparty/pdf-worker.js") for url in workers) == 1
+
+
 def test_pdf_outline(tmp_path: Path, page: Page) -> None:
     site = tmp_path / "build"
     site.mkdir()
