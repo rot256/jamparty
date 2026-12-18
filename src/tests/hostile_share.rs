@@ -7,19 +7,10 @@ use crate::{
     core::{ids::CommentId, rng::SystemRng},
     protocol::control::{AckOutcome, Envelope, MAX_QUEUED_PER_KEY, ShareMessage},
     tests::{
-        fake_share::fake_share,
+        fake_share::{admitted, fake_share},
         harness::{try_joiner, until, within},
     },
 };
-
-fn admitted(undelivered: &[CommentId]) -> String {
-    let key = "ab".repeat(32);
-    let undelivered = serde_json::to_string(undelivered).unwrap();
-    format!(
-        r#"{{"version":1,"message":{{"type":"admitted","you":{{"name":"alice","fingerprint":"ababababab","key":"{key}"}},"undelivered":{undelivered},"site":{{"kind":"files"}},"jamparty":"{}"}}}}"#,
-        env!("CARGO_PKG_VERSION")
-    )
-}
 
 fn fresh_ids(count: usize) -> Vec<CommentId> {
     (0..count)
