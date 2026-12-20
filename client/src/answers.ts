@@ -375,6 +375,7 @@ export class Answers {
     close.className = "agent-dismiss";
     close.type = "button";
     close.setAttribute("aria-label", "Dismiss agent message");
+    close.title = "Dismiss this message (Esc dismisses all)";
     close.textContent = "×";
     const to = document.createElement("div");
     to.className = "agent-meta agent-to";
@@ -566,6 +567,10 @@ export class Answers {
     this.shown.delete(id);
     this.prunePlaces();
     this.schedulePlacement();
+  }
+
+  get hasBubbles(): boolean {
+    return this.shown.size > 0;
   }
 
   /** Uses the same dismissal path as the close buttons. */
