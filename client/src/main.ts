@@ -64,7 +64,7 @@ export function install(pdf?: PdfViewer): void {
   const list = new CommentList(ui, outbox, (answer, node) => { answers.renderHistory(answer, node); });
   answers.onHistory = (history) => { list.setAnswers(history); };
   answers.historyTarget = (id) => list.answerTarget(id);
-  // The panel takes its keys before the page and the `/` handler below.
+  // The panel takes its keys before the page and the shortcuts below.
   const panel = new Panel(ui, changeSettings);
   panel.onClearAnswers = () => { answers.clear(); };
   const sender = new CursorSender(
@@ -332,12 +332,25 @@ export function install(pdf?: PdfViewer): void {
   }, true);
 
   document.addEventListener("keydown", (event) => {
-    if (!commenting()) return;
+    if (event.key !== "Escape" && event.key !== "/") return;
     if (
-      event.defaultPrevented || event.isComposing || event.key !== "/" ||
-      event.metaKey || event.ctrlKey || event.altKey
+      event.defaultPrevented || event.isComposing || event.metaKey ||
+      event.ctrlKey || event.altKey || isEditing(event)
     ) return;
-    if (isEditing(event)) return;
+    if (event.key === "Escape") {
+      // Moves, rebinding, the PDF outline and edit mode take Escape first.
+      // A dialog still needs the browser's default Escape to cancel it.
+      if (event.repeat || event.shiftKey || (!answers.hasBubbles && !list.isOpen)) return;
+      const path = event.composedPath();
+      if (path.some((node) => node instanceof HTMLDialogElement)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      answers.clear();
+      list.close();
+      if (path.includes(ui.list)) ui.pill.focus({ preventScroll: true });
+      return;
+    }
+    if (!commenting()) return;
     event.preventDefault();
     if (!pdf?.commentOnSelection()) dialog.openPage();
   }, true);

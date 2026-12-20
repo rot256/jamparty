@@ -386,6 +386,99 @@ def test_answer_timeout_pauses_and_dismisses(tmp_path: Path, page: Page) -> None
         expect(ten).to_have_attribute("aria-pressed", "true")
 
 
+def test_escape_dismisses_all_comments(tmp_path: Path, page: Page) -> None:
+    without_answer_timeout(tmp_path)
+    with (
+        share(tmp_path, "serve", str(SITE)) as shared,
+        join(tmp_path, shared) as joined,
+    ):
+        _ = page.goto(joined.url)
+        expect(overlay(page, "#connection")).to_have_attribute("data-state", "green")
+        comment_on_intro(page, "Keep this queued.")
+        expect(overlay(page, "#badge")).to_have_text("1 queued")
+        _ = jamparty(tmp_path, "send", "A general reply.")
+        _ = jamparty(tmp_path, "send", "--at", "#intro", "--page", "/", "A note.")
+        _ = jamparty(tmp_path, "send", "Pick one", "--choice", "Yes", "--choice", "No")
+        bubbles = overlay(page, ".agent-message")
+        expect(bubbles).to_have_count(3)
+        pill = overlay(page, "#pill")
+        pill.click()
+        comments = overlay(page, "#list")
+        expect(comments).to_contain_text("Keep this queued.")
+        page.keyboard.press("Escape")
+        expect(bubbles).to_have_count(0)
+        expect(overlay(page, ".agent-placement")).to_have_count(0)
+        expect(comments).to_be_hidden()
+        expect(pill).to_be_focused()
+
+        # A question stays dismissed in this tab. The queue and replies survive.
+        _ = page.reload()
+        expect(overlay(page, "#connection")).to_have_attribute("data-state", "green")
+        expect(bubbles).to_have_count(0)
+        pill.click()
+        expect(comments).to_contain_text("Keep this queued.")
+        expect(comments).to_contain_text("A general reply.")
+        expect(comments).to_contain_text("A note.")
+        page.keyboard.press("Escape")
+        expect(comments).to_be_hidden()
+        [record] = recv_all(tmp_path)
+        assert record["comment"] == "Keep this queued."
+
+
+def test_escape_yields_to_active_controls_and_the_page(
+    tmp_path: Path, page: Page
+) -> None:
+    without_answer_timeout(tmp_path)
+    with (
+        share(tmp_path, "serve", str(SITE)) as shared,
+        join(tmp_path, shared) as joined,
+    ):
+        _ = page.goto(joined.url)
+        expect(overlay(page, "#connection")).to_have_attribute("data-state", "green")
+        _ = jamparty(tmp_path, "send", "Still here.")
+        bubble = overlay(page, ".agent-message")
+        expect(bubble).to_be_visible()
+        overlay(page, "#gear").click()
+        chip = overlay(page, "#clear-answers-key")
+        chip.click()
+        page.keyboard.press("Escape")
+        expect(chip).to_have_text("D")
+        overlay(page, "#name-field").press("Escape")
+        expect(bubble).to_be_visible()
+        chip.click()
+        page.keyboard.press("q")
+        expect(chip).to_have_text("Q")
+        overlay(page, "#gear").click()
+
+        edit = overlay(page, "#edit")
+        edit.click()
+        page.locator("#intro").click()
+        dialog = overlay(page, "#jamparty-dialog")
+        dialog.get_by_role("button", name="Cancel").press("Escape")
+        expect(dialog).to_be_hidden()
+        expect(bubble).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(edit).to_have_attribute("aria-pressed", "false")
+        expect(bubble).to_be_visible()
+
+        # Escape still works with a different Clear key and comment mode off.
+        page.keyboard.press("c")
+        expect(overlay(page, "#comment-mode")).to_have_attribute(
+            "aria-checked", "false"
+        )
+        _ = page.evaluate("""() => {
+            window.escapes = 0;
+            window.addEventListener("keydown", event => {
+                if (event.key === "Escape" && !event.defaultPrevented) window.escapes++;
+            });
+        }""")
+        page.keyboard.press("Escape")
+        expect(bubble).to_have_count(0)
+        assert page.evaluate("window.escapes") == 0
+        page.keyboard.press("Escape")
+        assert page.evaluate("window.escapes") == 1
+
+
 def test_clear_answers_key_and_rebinding(tmp_path: Path, page: Page) -> None:
     without_answer_timeout(tmp_path)
     with (

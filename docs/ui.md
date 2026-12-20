@@ -45,8 +45,8 @@ refused.
   `connected · relay` (or `mixed` / `unknown` when appropriate). The expanded
   header shows the same state. Only the path label reaches the page, never
   peer IP addresses or relay URLs.
-- Clicking the pill expands it upward into the comment list (below);
-  clicking again, `▾`, or anywhere outside the list collapses it.
+- Clicking the pill expands it into the comment list. Press Escape, click
+  the list header (`▾`), or click outside the list to collapse it.
 - A gear button sits next to the pill and opens the control panel (below);
   clicking the gear again, or anywhere outside the panel, closes it.
   Only one of the two panels is open at a time.
@@ -161,6 +161,12 @@ bar.
 - Keys work only when no text field, textarea or contenteditable has
   focus, as `/` does. `/` opens a page comment when comment mode is on. A
   held key flips its switch once.
+- Escape dismisses all reply and question bubbles in this tab and closes
+  the comment list. Reopen the list to see your comments and reply history.
+  Escape works even if you turn off comment mode or change the Clear answers
+  shortcut. If you're moving a card, choosing a shortcut or writing a comment,
+  Escape cancels that action first. The PDF outline and edit mode also take
+  priority.
 - Rebinding: each key is shown as a chip; clicking a chip puts it in a
   listening state (`press a key…`, dashed outline); the next key press
   becomes the binding. Escape cancels; a modifier (Shift, Control, Alt,

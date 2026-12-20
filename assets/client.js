@@ -737,6 +737,7 @@ var Answers = class {
     close.className = "agent-dismiss";
     close.type = "button";
     close.setAttribute("aria-label", "Dismiss agent message");
+    close.title = "Dismiss this message (Esc dismisses all)";
     close.textContent = "×";
     const to = document.createElement("div");
     to.className = "agent-meta agent-to";
@@ -939,6 +940,9 @@ var Answers = class {
     this.shown.delete(id);
     this.prunePlaces();
     this.schedulePlacement();
+  }
+  get hasBubbles() {
+    return this.shown.size > 0;
   }
   /** Uses the same dismissal path as the close buttons. */
   clear() {
@@ -5147,9 +5151,20 @@ function install(pdf) {
     );
   }, true);
   document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" && event.key !== "/") return;
+    if (event.defaultPrevented || event.isComposing || event.metaKey || event.ctrlKey || event.altKey || isEditing(event)) return;
+    if (event.key === "Escape") {
+      if (event.repeat || event.shiftKey || !answers.hasBubbles && !list.isOpen) return;
+      const path = event.composedPath();
+      if (path.some((node) => node instanceof HTMLDialogElement)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      answers.clear();
+      list.close();
+      if (path.includes(ui.list)) ui.pill.focus({ preventScroll: true });
+      return;
+    }
     if (!commenting()) return;
-    if (event.defaultPrevented || event.isComposing || event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey) return;
-    if (isEditing(event)) return;
     event.preventDefault();
     if (!pdf?.commentOnSelection()) dialog.openPage();
   }, true);
